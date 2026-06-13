@@ -1,4 +1,4 @@
-import { SIGNUP_SUCCESS } from "../actionType";
+import { ADD_ADDRESS_SUCCESS, SIGNUP_SUCCESS } from "../actionType";
 
 const initialState = {
   user: null,
@@ -13,6 +13,15 @@ const userReducer = (state = initialState, action) => {
       return {
         ...state,
         user: action.payload,
+        success: action.payload.success,
+        error: null,
+        loading: false,
+      };
+    case ADD_ADDRESS_SUCCESS:
+      return {
+        ...state,
+        user: action.payload.userData,
+        address: action.payload.address,
         success: action.payload.success,
         error: null,
         loading: false,
