@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { createElement, useMemo, useState } from "react";
 import { useDispatch } from "react-redux";
 import {
   BadgeCheck,
@@ -16,7 +16,19 @@ import {
 } from "lucide-react";
 import secureLocalStorage from "react-secure-storage";
 import { logout } from "@/providers/redux/action/authAction";
+import { addCustomerAddress } from "@/providers/redux/action/userAction";
 import { useAuth } from "@/context/AuthContext";
+import { useToast } from "@/context/ToastContext";
+
+const emptyAddress = {
+  addressLine1: "",
+  addressLine2: "",
+  landmark: "",
+  city: "",
+  state: "",
+  postal_code: "",
+  country: "India",
+};
 
 const orders = [
   { id: "ORD1234", date: "01 Aug 2025", total: "Rs. 1,499", status: "Delivered" },
@@ -45,15 +57,64 @@ const formatAddress = (address) => {
     return address.map(formatAddress).filter(Boolean).join(", ");
   }
   if (typeof address === "object") {
-    return Object.values(address).map(formatAddress).filter(Boolean).join(", ");
+    const orderedFields = [
+      "addressLine1",
+      "addressLine2",
+      "landmark",
+      "city",
+      "state",
+      "postal_code",
+      "country",
+    ];
+    const orderedValues = orderedFields
+      .map((field) => address[field])
+      .filter(Boolean);
+    const remainingValues = Object.entries(address)
+      .filter(([key, value]) => !orderedFields.includes(key) && value)
+      .map(([, value]) => value);
+
+    return [...orderedValues, ...remainingValues]
+      .map(formatAddress)
+      .filter(Boolean)
+      .join(", ");
   }
   return String(address);
 };
+
+const normalizeAddress = (address) => {
+  if (!address || typeof address !== "object" || Array.isArray(address)) {
+    return { ...emptyAddress };
+  }
+
+  return {
+    addressLine1: address.addressLine1 || "",
+    addressLine2: address.addressLine2 || "",
+    landmark: address.landmark || "",
+    city: address.city || "",
+    state: address.state || "",
+    postal_code: address.postal_code || address.postalCode || address.zip || "",
+    country: address.country || "India",
+  };
+};
+
+const trimAddress = (address) =>
+  Object.fromEntries(
+    Object.entries(address).map(([key, value]) => [key, String(value).trim()])
+  );
+
+const requiredAddressFields = [
+  "addressLine1",
+  "city",
+  "state",
+  "postal_code",
+  "country",
+];
 
 export default function ProfilePage() {
   const [activeTab, setActiveTab] = useState("orders");
   const dispatch = useDispatch();
   const { setToken } = useAuth();
+  const { addToast } = useToast();
 
   const storedProfile = useMemo(() => {
     const storedUser = secureLocalStorage.getItem("user");
@@ -77,7 +138,10 @@ export default function ProfilePage() {
   const [showAddressForm, setShowAddressForm] = useState(
     !storedAddress
   );
-  const [addressValue, setAddressValue] = useState(storedAddress);
+  const [addressValue, setAddressValue] = useState(
+    normalizeAddress(storedProfile?.address)
+  );
+  const [isSavingAddress, setIsSavingAddress] = useState(false);
 
   const user = useMemo(() => {
     const firstName = userProfile?.first_name || userProfile?.firstName || "";
@@ -104,21 +168,32 @@ export default function ProfilePage() {
     dispatch(logout());
   };
 
-  const handleAddressSubmit = (event) => {
+  const handleAddressSubmit = async (event) => {
     event.preventDefault();
 
-    const nextAddress = addressValue.trim();
-    if (!nextAddress) return;
+    const nextAddress = trimAddress(addressValue);
+    const hasRequiredFields = requiredAddressFields.every((field) =>
+      nextAddress[field]
+    );
 
-    const updatedUser = {
-      ...(userProfile || {}),
-      address: nextAddress,
-    };
+    if (!hasRequiredFields) {
+      addToast("Please fill all required address fields.", "error");
+      return;
+    }
 
-    secureLocalStorage.setItem("user", JSON.stringify(updatedUser));
-    setUserProfile(updatedUser);
-    setAddressValue(nextAddress);
-    setShowAddressForm(false);
+    setIsSavingAddress(true);
+
+    try {
+      const result = await dispatch(addCustomerAddress(nextAddress));
+
+      if (result?.ok) {
+        setUserProfile(result.userData);
+        setAddressValue(normalizeAddress(result.address));
+        setShowAddressForm(false);
+      }
+    } finally {
+      setIsSavingAddress(false);
+    }
   };
 
   return (
@@ -328,7 +403,7 @@ export default function ProfilePage() {
                         <button
                           type="button"
                           onClick={() => {
-                            setAddressValue(user.address);
+                            setAddressValue(normalizeAddress(userProfile?.address));
                             setShowAddressForm(true);
                           }}
                           className="inline-flex shrink-0 items-center justify-center rounded-full bg-stone-950 px-4 py-2 text-sm font-semibold text-white transition hover:bg-stone-800"
@@ -343,10 +418,11 @@ export default function ProfilePage() {
                         value={addressValue}
                         onChange={setAddressValue}
                         onSubmit={handleAddressSubmit}
+                        isSubmitting={isSavingAddress}
                         onCancel={
                           hasAddress
                             ? () => {
-                                setAddressValue(user.address);
+                                setAddressValue(normalizeAddress(userProfile?.address));
                                 setShowAddressForm(false);
                               }
                             : undefined
@@ -415,37 +491,94 @@ function MissingAddressCard({ onAdd }) {
   );
 }
 
-function AddressForm({ value, onChange, onSubmit, onCancel }) {
+function AddressForm({ value, onChange, onSubmit, onCancel, isSubmitting }) {
+  const handleFieldChange = (field) => (event) => {
+    onChange({
+      ...value,
+      [field]: event.target.value,
+    });
+  };
+
+  const canSubmit = requiredAddressFields.every((field) =>
+    String(value[field] || "").trim()
+  );
+
   return (
-    <form onSubmit={onSubmit} className="mt-5">
-      <label
-        htmlFor="profile-address"
-        className="mb-2 flex items-center gap-2 text-sm font-semibold text-stone-700"
-      >
-        <MapPin size={16} className="text-emerald-700" />
-        Address
-      </label>
-      <textarea
-        id="profile-address"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        rows={4}
-        placeholder="House number, street, area, city, state, pincode"
-        className="w-full resize-none rounded-2xl border border-stone-200 bg-[#f6f1e8] px-4 py-3 text-sm leading-6 text-stone-950 outline-none transition placeholder:text-stone-400 focus:border-emerald-600"
-      />
+    <form onSubmit={onSubmit} className="mt-5 space-y-4">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <AddressField
+          id="profile-address-line-1"
+          label="Address line 1"
+          value={value.addressLine1}
+          onChange={handleFieldChange("addressLine1")}
+          placeholder="123 Main Street"
+          required
+          className="sm:col-span-2"
+        />
+        <AddressField
+          id="profile-address-line-2"
+          label="Address line 2"
+          value={value.addressLine2}
+          onChange={handleFieldChange("addressLine2")}
+          placeholder="Apartment 4B"
+          className="sm:col-span-2"
+        />
+        <AddressField
+          id="profile-landmark"
+          label="Landmark"
+          value={value.landmark}
+          onChange={handleFieldChange("landmark")}
+          placeholder="Near City Mall"
+          className="sm:col-span-2"
+        />
+        <AddressField
+          id="profile-city"
+          label="City"
+          value={value.city}
+          onChange={handleFieldChange("city")}
+          placeholder="Mumbai"
+          required
+        />
+        <AddressField
+          id="profile-state"
+          label="State"
+          value={value.state}
+          onChange={handleFieldChange("state")}
+          placeholder="Maharashtra"
+          required
+        />
+        <AddressField
+          id="profile-postal-code"
+          label="Postal code"
+          value={value.postal_code}
+          onChange={handleFieldChange("postal_code")}
+          placeholder="400001"
+          inputMode="numeric"
+          required
+        />
+        <AddressField
+          id="profile-country"
+          label="Country"
+          value={value.country}
+          onChange={handleFieldChange("country")}
+          placeholder="India"
+          required
+        />
+      </div>
       <div className="mt-4 flex flex-col gap-3 sm:flex-row">
         <button
           type="submit"
-          disabled={!value.trim()}
+          disabled={!canSubmit || isSubmitting}
           className="inline-flex items-center justify-center gap-2 rounded-full bg-emerald-600 px-5 py-3 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Save size={16} />
-          Save address
+          {isSubmitting ? "Saving..." : "Save address"}
         </button>
         {onCancel && (
           <button
             type="button"
             onClick={onCancel}
+            disabled={isSubmitting}
             className="inline-flex items-center justify-center rounded-full border border-stone-200 px-5 py-3 text-sm font-semibold text-stone-700 transition hover:border-stone-300 hover:bg-stone-50"
           >
             Cancel
@@ -456,11 +589,44 @@ function AddressForm({ value, onChange, onSubmit, onCancel }) {
   );
 }
 
-function InfoRow({ icon: Icon, label, value }) {
+function AddressField({
+  id,
+  label,
+  value,
+  onChange,
+  placeholder,
+  required,
+  inputMode,
+  className = "",
+}) {
+  return (
+    <div className={className}>
+      <label
+        htmlFor={id}
+        className="mb-2 flex items-center gap-2 text-sm font-semibold text-stone-700"
+      >
+        <MapPin size={16} className="text-emerald-700" />
+        {label}
+        {required && <span className="text-rose-500">*</span>}
+      </label>
+      <input
+        id={id}
+        value={value}
+        onChange={onChange}
+        placeholder={placeholder}
+        required={required}
+        inputMode={inputMode}
+        className="w-full rounded-2xl border border-stone-200 bg-[#f6f1e8] px-4 py-3 text-sm leading-6 text-stone-950 outline-none transition placeholder:text-stone-400 focus:border-emerald-600"
+      />
+    </div>
+  );
+}
+
+function InfoRow({ icon, label, value }) {
   return (
     <div className="flex items-start gap-3 rounded-2xl border border-stone-100 px-4 py-3">
       <div className="mt-0.5 flex h-10 w-10 items-center justify-center rounded-2xl bg-stone-100 text-stone-700">
-        <Icon size={18} />
+        {createElement(icon, { size: 18 })}
       </div>
       <div>
         <p className="text-xs uppercase tracking-[0.2em] text-stone-400">{label}</p>
