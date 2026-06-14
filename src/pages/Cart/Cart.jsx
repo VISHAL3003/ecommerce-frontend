@@ -17,7 +17,11 @@ import {
   Trash2,
   Truck,
 } from "lucide-react";
-import { listCart, updateCart } from "@/providers/redux/action/cartAction";
+import {
+  listCart,
+  removeFromCart,
+  updateCart,
+} from "@/providers/redux/action/cartAction";
 import { createOrder } from "@/providers/redux/action/paymentAction";
 
 const inr = new Intl.NumberFormat("en-IN", {
@@ -130,13 +134,34 @@ export default function CartPage() {
     setCouponInput("");
   };
 
-  const handleQtyChange = async (item, quantity) => {
+  const handleQtyChange = async (item, nextQuantity, action) => {
+    const id = getCartId(item);
+    const currentQuantity = getQuantity(item);
+    const cartAction =
+      action || (nextQuantity > currentQuantity ? "increment" : "decrement");
+    const quantity = Math.abs(nextQuantity - currentQuantity);
+
+    if (!id || quantity === 0) return;
+    setUpdatingId(id);
+    try {
+      await dispatch(updateCart(id, quantity, cartAction));
+      await dispatch(listCart());
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const handleRemove = async (item) => {
     const id = getCartId(item);
     if (!id) return;
+
     setUpdatingId(id);
-    await dispatch(updateCart(id, quantity));
-    await dispatch(listCart());
-    setUpdatingId(null);
+    try {
+      await dispatch(removeFromCart(id));
+      await dispatch(listCart());
+    } finally {
+      setUpdatingId(null);
+    }
   };
 
   const onCheckout = () => {
@@ -228,7 +253,7 @@ export default function CartPage() {
                   key={getCartId(item)}
                   item={item}
                   disabled={updatingId === getCartId(item)}
-                  onRemove={() => handleQtyChange(item, 0)}
+                  onRemove={() => handleRemove(item)}
                   onQtyChange={(quantity) => handleQtyChange(item, quantity)}
                 />
               ))}
